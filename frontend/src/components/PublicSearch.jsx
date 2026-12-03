@@ -1,0 +1,587 @@
+import { useState, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { publicSearch, saveEntry } from '../api';
+
+// ---------------------------------------------------------------------------
+// Animation variants
+// ---------------------------------------------------------------------------
+
+const CARD_VARIANTS = {
+  initial: { opacity: 0, scale: 0.95, y: 20 },
+  animate: { opacity: 1, scale: 1, y: 0, transition: { duration: 0.35, ease: 'easeOut' } },
+  exit:    { opacity: 0, scale: 0.95, y: -20, transition: { duration: 0.2 } },
+};
+
+const STAGGER_CONTAINER = {
+  animate: { transition: { staggerChildren: 0.08 } },
+};
+
+// ---------------------------------------------------------------------------
+// Fun loading phrases that cycle while waiting
+// ---------------------------------------------------------------------------
+
+const LOADING_PHRASES = [
+  '🍳 Cracking some eggs…',
+  '🧑‍🍳 Asking the chef…',
+  '🌶️ Adding a dash of spice…',
+  '📖 Flipping through recipes…',
+  '🔥 Heating things up…',
+  '🥘 Stirring the pot…',
+];
+
+function useRotatingText(phrases, intervalMs = 1800) {
+  const [index, setIndex] = useState(0);
+
+  useState(() => {
+    const id = setInterval(() => {
+      setIndex((prev) => (prev + 1) % phrases.length);
+    }, intervalMs);
+    return () => clearInterval(id);
+  });
+
+  return phrases[index];
+}
+
+// ---------------------------------------------------------------------------
+// Sub-components
+// ---------------------------------------------------------------------------
+
+/** Source badge — catalog (published) vs AI-generated */
+function SourceBadge({ source }) {
+  if (source === 'catalog') {
+    return (
+      <span className="neu-badge bg-green-300 rounded-md text-sm">
+        Published Recipe ✅
+      </span>
+    );
+  }
+  return (
+    <span className="neu-badge bg-purple-300 rounded-md text-sm">
+      AI Generated 🤖
+    </span>
+  );
+}
+
+/** Card for a published (catalog) recipe */
+function CatalogCard({ entry, onView, index = 0 }) {
+  return (
+    <motion.div
+      className="neu-card rounded-xl p-6"
+      variants={CARD_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      transition={{ delay: index * 0.08 }}
+    >
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-3">
+        <h3 className="text-xl font-black leading-tight">{entry.title || 'Untitled Recipe'}</h3>
+        <SourceBadge source="catalog" />
+      </div>
+
+      {/* Community badge */}
+      <p className="text-sm font-semibold text-green-700 bg-green-100 border-2 border-green-400 rounded-md px-3 py-1 mb-4 inline-block">
+        📢 Published by community
+      </p>
+
+      {/* Description */}
+      {entry.shortDescription && (
+        <p className="text-gray-600 mb-4 leading-relaxed line-clamp-3">{entry.shortDescription}</p>
+      )}
+
+      {/* Meta badges */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        {entry.cuisineType && (
+          <span className="neu-badge bg-blue-200 rounded-md">🌍 {entry.cuisineType}</span>
+        )}
+        {entry.mealType && (
+          <span className="neu-badge bg-yellow-200 rounded-md">🍽️ {entry.mealType}</span>
+        )}
+        {entry.nutrition?.calories != null && (
+          <span className="neu-badge bg-orange-200 rounded-md">🔥 {entry.nutrition.calories} kcal</span>
+        )}
+      </div>
+
+      {/* Dietary labels */}
+      {entry.dietaryLabels?.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-4">
+          {entry.dietaryLabels.slice(0, 4).map((label) => (
+            <span key={label} className="neu-badge bg-green-200 rounded-full text-xs">
+              {label}
+            </span>
+          ))}
+          {entry.dietaryLabels.length > 4 && (
+            <span className="text-xs font-semibold text-gray-500 self-center">
+              +{entry.dietaryLabels.length - 4} more
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Action */}
+      <button
+        type="button"
+        onClick={() => onView(entry)}
+        className="neu-btn bg-blue-300 hover:bg-blue-400 rounded-lg px-5 py-2 text-sm w-full sm:w-auto"
+      >
+        👀 View Full Recipe
+      </button>
+    </motion.div>
+  );
+}
+
+/** Full-detail card for an AI-generated recipe */
+function AIResultCard({ data, onSave, saving }) {
+  return (
+    <motion.div
+      className="neu-card rounded-xl p-6"
+      variants={CARD_VARIANTS}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+    >
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-3">
+        <h3 className="text-2xl font-black">{data.title || 'AI Recipe'}</h3>
+        <SourceBadge source="ai" />
+      </div>
+
+      {/* AI badge */}
+      <p className="text-sm font-semibold text-purple-700 bg-purple-100 border-2 border-purple-400 rounded-md px-3 py-1 mb-4 inline-block">
+        🤖 Generated by AI
+      </p>
+
+      {/* Description */}
+      {(data.shortDescription || data.description) && (
+        <p className="text-gray-700 mb-4 leading-relaxed">
+          {data.shortDescription || data.description}
+        </p>
+      )}
+
+      {/* Meta row */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        {data.cuisineType && (
+          <span className="neu-badge bg-blue-200 rounded-md">🌍 {data.cuisineType}</span>
+        )}
+        {data.mealType && (
+          <span className="neu-badge bg-yellow-200 rounded-md">🍽️ {data.mealType}</span>
+        )}
+        {data.difficulty && (
+          <span className="neu-badge bg-purple-200 rounded-md">📊 {data.difficulty}</span>
+        )}
+      </div>
+
+      {/* Ingredients */}
+      {data.ingredients?.length > 0 && (
+        <div className="mb-5">
+          <h4 className="font-bold text-lg mb-2">🧾 Ingredients</h4>
+          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 list-disc list-inside text-sm">
+            {data.ingredients.map((ing, i) => (
+              <li key={i}>
+                {typeof ing === 'string' ? ing : `${ing.name ?? ''} ${ing.quantity ?? ''}`.trim()}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Nutrition */}
+      {data.nutrition && (
+        <div className="mb-5">
+          <h4 className="font-bold text-lg mb-2">📊 Nutrition</h4>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {[
+              { label: 'Calories', value: data.nutrition.calories, unit: 'kcal', bg: 'bg-orange-200' },
+              { label: 'Protein',  value: data.nutrition.protein,  unit: 'g',    bg: 'bg-red-200' },
+              { label: 'Carbs',    value: data.nutrition.carbs,    unit: 'g',    bg: 'bg-yellow-200' },
+              { label: 'Fat',      value: data.nutrition.fat,      unit: 'g',    bg: 'bg-blue-200' },
+              { label: 'Fiber',    value: data.nutrition.fiber,    unit: 'g',    bg: 'bg-green-200' },
+            ].map(({ label, value, unit, bg }) => (
+              <div
+                key={label}
+                className={`${bg} border-2 border-black rounded-lg p-2 text-center shadow-[2px_2px_0px_#000]`}
+              >
+                <div className="text-xs font-semibold uppercase">{label}</div>
+                <div className="text-lg font-black">{value ?? '—'}</div>
+                <div className="text-xs text-gray-600">{unit}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Recipe steps */}
+      {(data.recipeSteps?.length > 0 || data.steps?.length > 0) && (
+        <div className="mb-5">
+          <h4 className="font-bold text-lg mb-2">👨‍🍳 Steps</h4>
+          <ol className="list-decimal list-inside space-y-1 text-sm">
+            {(data.recipeSteps || data.steps).map((step, i) => (
+              <li key={i} className="leading-relaxed">{step}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {/* Dietary labels */}
+      {data.dietaryLabels?.length > 0 && (
+        <div className="mb-4">
+          <h4 className="font-bold text-lg mb-2">🥗 Dietary</h4>
+          <div className="flex flex-wrap gap-2">
+            {data.dietaryLabels.map((label) => (
+              <span key={label} className="neu-badge bg-green-200 rounded-full">
+                {label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tags */}
+      {data.tags?.length > 0 && (
+        <div className="mb-5">
+          <h4 className="font-bold text-lg mb-2">🏷️ Tags</h4>
+          <div className="flex flex-wrap gap-2">
+            {data.tags.map((tag) => (
+              <span key={tag} className="neu-badge bg-yellow-200 rounded-full">
+                {tag}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Save action */}
+      <div className="pt-3 border-t-2 border-black">
+        <button
+          type="button"
+          onClick={() => onSave(data)}
+          disabled={saving}
+          className="neu-btn bg-green-300 hover:bg-green-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg px-6 py-2.5 text-sm w-full sm:w-auto"
+        >
+          {saving ? (
+            <span className="inline-flex items-center gap-2">
+              <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+              </svg>
+              Saving…
+            </span>
+          ) : (
+            '💾 Save to Catalog'
+          )}
+        </button>
+      </div>
+    </motion.div>
+  );
+}
+
+/** Empty state illustration */
+function EmptyState() {
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.9 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ duration: 0.4 }}
+      className="flex flex-col items-center justify-center py-16 text-center"
+    >
+      <span className="text-7xl mb-4" role="img" aria-label="Search recipes">
+        🍜
+      </span>
+      <h3 className="text-2xl font-black mb-2">Discover Recipes</h3>
+      <p className="text-gray-600 max-w-lg leading-relaxed">
+        Search for any dish and discover community recipes or get AI-generated ones!
+      </p>
+      <div className="flex gap-3 mt-4 text-3xl">
+        <span role="img" aria-label="Pizza">🍕</span>
+        <span role="img" aria-label="Sushi">🍣</span>
+        <span role="img" aria-label="Taco">🌮</span>
+        <span role="img" aria-label="Cake">🎂</span>
+        <span role="img" aria-label="Salad">🥗</span>
+      </div>
+    </motion.div>
+  );
+}
+
+/** Fun loading state */
+function LoadingState() {
+  const phrase = useRotatingText(LOADING_PHRASES);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="flex flex-col items-center justify-center py-20"
+    >
+      {/* Bouncing plate animation */}
+      <motion.span
+        className="text-7xl mb-6"
+        animate={{ y: [0, -20, 0], rotate: [0, 10, -10, 0] }}
+        transition={{ duration: 1.2, repeat: Infinity, ease: 'easeInOut' }}
+        role="img"
+        aria-label="Loading"
+      >
+        🍽️
+      </motion.span>
+
+      <motion.p
+        key={phrase}
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="text-xl font-black text-gray-700"
+      >
+        {phrase}
+      </motion.p>
+
+      {/* Progress dots */}
+      <div className="flex gap-2 mt-4">
+        {[0, 1, 2].map((i) => (
+          <motion.div
+            key={i}
+            className="w-3 h-3 bg-black rounded-full"
+            animate={{ scale: [1, 1.4, 1], opacity: [0.4, 1, 0.4] }}
+            transition={{ duration: 0.8, repeat: Infinity, delay: i * 0.2 }}
+          />
+        ))}
+      </div>
+    </motion.div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Main component
+// ---------------------------------------------------------------------------
+
+export default function PublicSearch({ onViewEntry }) {
+  const [query, setQuery]       = useState('');
+  const [loading, setLoading]   = useState(false);
+  const [result, setResult]     = useState(null);   // { source, data }
+  const [error, setError]       = useState(null);
+  const [saving, setSaving]     = useState(false);
+  const [toast, setToast]       = useState(null);    // { type, message }
+  const [hasSearched, setHasSearched] = useState(false);
+
+  // ---- Toast helper -------------------------------------------------------
+
+  const showToast = useCallback((type, message) => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  // ---- Search handler -----------------------------------------------------
+
+  const handleSearch = useCallback(async () => {
+    const trimmed = query.trim();
+    if (!trimmed || loading) return;
+
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    setHasSearched(true);
+
+    try {
+      const res = await publicSearch(trimmed);
+
+      // API returns { source: 'catalog' | 'ai', data: ... }
+      if (res?.source === 'catalog') {
+        // data can be a single entry or an array
+        const entries = Array.isArray(res.data) ? res.data : [res.data];
+        setResult({ source: 'catalog', data: entries });
+      } else if (res?.source === 'ai') {
+        setResult({ source: 'ai', data: res.data });
+      } else {
+        // Fallback: treat entire response as data
+        setResult({ source: 'ai', data: res });
+      }
+    } catch (err) {
+      setError(err.message || 'Something went wrong. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [query, loading]);
+
+  const handleKeyDown = useCallback(
+    (e) => {
+      if (e.key === 'Enter') handleSearch();
+    },
+    [handleSearch],
+  );
+
+  // ---- Save AI result to catalog ------------------------------------------
+
+  const handleSaveAI = useCallback(
+    async (data) => {
+      setSaving(true);
+      try {
+        await saveEntry(data);
+        showToast('success', '🎉 Recipe saved to your catalog!');
+      } catch (err) {
+        showToast('error', 'Failed to save: ' + (err.message || 'Unknown error'));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [showToast],
+  );
+
+  // ---- Render -------------------------------------------------------------
+
+  return (
+    <section className="w-full max-w-4xl mx-auto">
+      {/* ── Search bar ─────────────────────────────────────────────────── */}
+      <motion.div
+        initial={{ opacity: 0, y: -15 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.3 }}
+        className="neu-card rounded-xl p-5 mb-8"
+      >
+        <h2 className="text-2xl font-black mb-4">🌐 Public Recipe Search</h2>
+
+        <div className="flex gap-3">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="🔍 Search any dish..."
+            className="neu-input flex-1 rounded-xl px-5 py-3 text-base bg-white placeholder-gray-400"
+            aria-label="Search for a recipe"
+            disabled={loading}
+          />
+          <button
+            type="button"
+            onClick={handleSearch}
+            disabled={!query.trim() || loading}
+            className={`
+              neu-btn rounded-xl px-6 py-3 text-base shrink-0
+              ${query.trim() && !loading
+                ? 'bg-yellow-300 hover:bg-yellow-400'
+                : 'bg-gray-200 cursor-not-allowed opacity-60'
+              }
+            `}
+          >
+            {loading ? (
+              <span className="inline-flex items-center gap-2">
+                <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+                </svg>
+                Searching…
+              </span>
+            ) : (
+              '🔍 Search'
+            )}
+          </button>
+        </div>
+      </motion.div>
+
+      {/* ── Toast notification ─────────────────────────────────────────── */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: -20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -20, scale: 0.95 }}
+            className={`
+              fixed top-6 right-6 z-50 neu-card rounded-xl px-5 py-3
+              ${toast.type === 'success' ? 'bg-green-200 border-green-500' : 'bg-red-200 border-red-500'}
+            `}
+          >
+            <p className="font-bold text-sm">{toast.message}</p>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Error message ──────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {error && (
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            className="neu-card rounded-xl p-4 mb-6 bg-red-100 border-red-400"
+          >
+            <p className="font-bold text-red-700">⚠️ {error}</p>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Loading state ──────────────────────────────────────────────── */}
+      <AnimatePresence>
+        {loading && <LoadingState />}
+      </AnimatePresence>
+
+      {/* ── Results ────────────────────────────────────────────────────── */}
+      <AnimatePresence mode="wait">
+        {!loading && result && (
+          <motion.div
+            key={result.source}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            {/* ---- Catalog results (published recipes) ---- */}
+            {result.source === 'catalog' && (
+              <>
+                <div className="flex items-center gap-3 mb-4">
+                  <h3 className="text-xl font-black">
+                    📢 Community Recipes ({result.data.length})
+                  </h3>
+                </div>
+
+                <motion.div
+                  className="grid grid-cols-1 md:grid-cols-2 gap-5"
+                  variants={STAGGER_CONTAINER}
+                  initial="initial"
+                  animate="animate"
+                >
+                  {result.data.map((entry, i) => (
+                    <CatalogCard
+                      key={entry._id || i}
+                      entry={entry}
+                      onView={onViewEntry}
+                      index={i}
+                    />
+                  ))}
+                </motion.div>
+              </>
+            )}
+
+            {/* ---- AI-generated result ---- */}
+            {result.source === 'ai' && (
+              <>
+                <div className="flex items-center gap-3 mb-4">
+                  <h3 className="text-xl font-black">🤖 AI-Generated Recipe</h3>
+                </div>
+
+                <AIResultCard
+                  data={result.data}
+                  onSave={handleSaveAI}
+                  saving={saving}
+                />
+              </>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Empty state ────────────────────────────────────────────────── */}
+      {!loading && !result && !error && !hasSearched && <EmptyState />}
+
+      {/* ── No-results-after-search state ──────────────────────────────── */}
+      {!loading && !result && !error && hasSearched && (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="flex flex-col items-center justify-center py-16 text-center"
+        >
+          <span className="text-6xl mb-4" role="img" aria-label="No results">🤷</span>
+          <h3 className="text-2xl font-black mb-2">No results found</h3>
+          <p className="text-gray-600 max-w-md">
+            Try searching with different keywords or check your spelling.
+          </p>
+        </motion.div>
+      )}
+    </section>
+  );
+}
